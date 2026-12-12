@@ -37,3 +37,6 @@ doi-chieu-*
 mua-ct-*.json
 mua-vao-*.json
 hddt-*.json
+
+# GĐ 0: cờ bật tầng records — bật riêng từng máy chủ, không bao giờ đi theo deploy
+api/records.on

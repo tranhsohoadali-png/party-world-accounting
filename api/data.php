@@ -4,6 +4,7 @@
    Có kiểm tra "version" để chống ghi đè khi nhiều người sửa cùng lúc.
    ============================================================ */
 require __DIR__ . '/lib.php';
+require __DIR__ . '/records.php';   // GĐ 0: tầng lưu theo từng bản ghi (đang chạy song song)
 
 $user = require_login();
 $action = $_GET['action'] ?? '';
@@ -119,7 +120,64 @@ if ($action === 'save') {
     $in->execute([$ws, $json, $newVersion, $user['username']]);
   }
   $pdo->commit();
+
+  /* ----- GĐ 0: ghi song song sang bảng records (SAU commit, không bao giờ chặn lần lưu thật) ----- */
+  pw_records_mirror($pdo, $ws, $curData, $b['data'], $user['username'], $newVersion);
+
   json_out(['ok' => true, 'version' => $newVersion]);
+}
+
+/* ----- GĐ 0: nạp lần đầu toàn bộ sổ hiện tại vào bảng records (chỉ admin/kế toán) -----
+   Chạy một lần cho mỗi cơ sở. An toàn chạy lại: bản ghi không đổi thì bỏ qua. */
+if ($action === 'records_backfill') {
+  if (!in_array($user['role'], ['admin', 'ketoan'], true))
+    json_out(['error' => 'Chỉ admin hoặc kế toán mới được chạy'], 403);
+  if (!pw_records_enabled()) json_out(['error' => 'Tầng records chưa bật trên máy chủ này (thiếu api/records.on)'], 409);
+  $ws = pw_current_ws(body());
+  $st = pdo()->prepare('SELECT data, version FROM app_data WHERE id = ?');
+  $st->execute([$ws]);
+  $row = $st->fetch();
+  if (!$row || $row['data'] === null) json_out(['error' => 'Cơ sở này chưa có dữ liệu'], 404);
+  $blob = json_decode($row['data'], true);
+  $pdo = pdo();
+  pw_ensure_records_tables($pdo);
+  $t0 = microtime(true);
+  $pdo->beginTransaction();
+  $r = pw_records_sync_blob($pdo, $ws, null, $blob, $user['username']);
+  $pdo->commit();
+  json_out([
+    'ok' => true, 'ws' => $ws, 'version' => (int)$row['version'],
+    'upserts' => $r['upserts'], 'deletes' => $r['deletes'],
+    'ms' => (int)round((microtime(true) - $t0) * 1000),
+    'counts' => pw_records_counts($pdo, $ws),
+  ]);
+}
+
+/* ----- GĐ 0: đối chiếu sổ gốc với bảng records (bước C) ----- */
+if ($action === 'records_check') {
+  if (!in_array($user['role'], ['admin', 'ketoan'], true))
+    json_out(['error' => 'Chỉ admin hoặc kế toán mới được chạy'], 403);
+  if (!pw_records_enabled()) json_out(['error' => 'Tầng records chưa bật trên máy chủ này (thiếu api/records.on)'], 409);
+  $ws = pw_current_ws();
+  $st = pdo()->prepare('SELECT data, version FROM app_data WHERE id = ?');
+  $st->execute([$ws]);
+  $row = $st->fetch();
+  $blob = ($row && $row['data'] !== null) ? json_decode($row['data'], true) : null;
+  $pdo = pdo();
+  pw_ensure_records_tables($pdo);
+  $lech = pw_records_diff($pdo, $ws, $blob);
+  $log = $pdo->prepare('SELECT version, upserts, deletes, ok, err, ms, at FROM records_sync_log
+                        WHERE ws = ? ORDER BY id DESC LIMIT 5');
+  $log->execute([$ws]);
+  json_out([
+    'ok' => $lech === [],
+    'ws' => $ws,
+    'version' => $row ? (int)$row['version'] : 0,
+    'co_so_byte' => $row && $row['data'] !== null ? strlen($row['data']) : 0,
+    'lech' => $lech,
+    'counts' => pw_records_counts($pdo, $ws),
+    'dong_bo_gan_nhat' => $log->fetchAll(),
+  ]);
 }
 
 json_out(['error' => 'Hành động không hợp lệ'], 400);
