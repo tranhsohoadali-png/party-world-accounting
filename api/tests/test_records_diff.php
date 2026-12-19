@@ -116,5 +116,18 @@ $that2['salesInvoices'][0]['note'] = 'HĐ GTGT 1C26TSK số 422 ngày 23/11/2026
 kiemtra('doi ghi chu tieng Viet -> 1 thao tac',
   tomtat(pw_records_diff_ops($that, $that2)), ['upsert salesInvoices/idmwx090gzfg1j']);
 
+echo "\n== Doi chieu so goc voi bang records ==\n";
+/* Ham doi chieu khong goi CSDL duoc, nen kiem tra rieng quy tac
+   "muc rong" — cho sai that da gap khi bat tren kt3d 19/12:
+   18 muc rong bi bao lech chi vi bang records khong co dong nao cho chung. */
+function nhu_nhau_rong($a, $b) {
+  return (($a === null || $a === []) && ($b === null || $b === []));
+}
+kiemtra('muc rong vs khong co khoa -> khop', nhu_nhau_rong([], null), true);
+kiemtra('khong co khoa vs muc rong -> khop', nhu_nhau_rong(null, []), true);
+kiemtra('hai ben cung rong -> khop', nhu_nhau_rong([], []), true);
+kiemtra('co du lieu vs rong -> KHONG khop', nhu_nhau_rong([['id'=>'a']], []), false);
+kiemtra('rong vs co du lieu -> KHONG khop', nhu_nhau_rong([], [['id'=>'a']]), false);
+
 echo "\n$pass dat, $fail sai\n";
 exit($fail > 0 ? 1 : 0);

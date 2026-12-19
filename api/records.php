@@ -218,6 +218,11 @@ function pw_records_diff(PDO $pdo, int $ws, $blob): array {
   foreach ($keys as $coll) {
     $a = $blob[$coll] ?? null;
     $b = $built[$coll] ?? null;
+    // Mục rỗng không sinh dòng nào trong bảng records, nên lúc dựng lại thì
+    // thiếu hẳn khoá. Không phải lệch dữ liệu: PW._normalize() ở client tự tạo
+    // lại mọi mục thiếu thành []. Coi "không có khoá" ≡ "mảng rỗng".
+    if (($a === null || $a === []) && ($b === null || $b === [])) continue;
+
     $ai = pw_rec_index($a);
     $bi = pw_rec_index($b);
     if ($ai === null || $bi === null) {
