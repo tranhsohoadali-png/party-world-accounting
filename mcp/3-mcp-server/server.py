@@ -614,6 +614,143 @@ class BearerAuthASGI:
         await self.app(scope, receive, send)
 
 
+
+# ============================================================
+# ĐỌC SỔ THẬT (app_data) — thêm 12/2026
+#
+# Các công cụ phía trên ghi/đọc bảng accounting_entries, là bộ sổ thu chi đơn
+# giản chạy song song. Nhóm dưới đây đọc SỔ MÀ XƯỞNG DÙNG HẰNG NGÀY: hóa đơn
+# bán có dòng hàng, số hóa đơn thuế, danh mục khách và hàng hóa.
+#
+# CHỈ ĐỌC. Phần ghi chờ tầng `records` (GĐ 0) xong mới mở — ghi theo kiểu cả
+# khối JSON sẽ tranh chấp với trình duyệt đang mở và gây lỗi 409 mất dữ liệu.
+# ============================================================
+
+def _tien(n) -> str:
+    """Định dạng tiền kiểu Việt Nam: 1.234.567"""
+    try:
+        return f"{int(round(float(n))):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return str(n)
+
+
+@mcp.tool()
+async def so_tong_quan(ws: int = 1) -> str:
+    """
+    Tổng quan SỔ THẬT: phiên bản dữ liệu, sửa lần cuối lúc nào, và số lượng
+    bản ghi từng mục (hóa đơn bán, hàng hóa, khách hàng, phiếu thu/chi...).
+
+    Dùng khi cần biết sổ đang có gì trước khi tra cứu sâu hơn.
+    ws: cơ sở kinh doanh (1 = sổ gốc).
+    """
+    r = await _api_get("/reports/so-tong-quan", {"ws": ws})
+    sl = r.get("so_luong", {})
+    chinh = ["salesInvoices", "purchases", "receipts", "payments", "products",
+             "customers", "suppliers", "salesReturns", "payrolls"]
+    dong = [f"  {k}: {sl[k]}" for k in chinh if k in sl]
+    khac = {k: v for k, v in sl.items() if k not in chinh and v}
+    return (f"SỔ « {BOOK_NAME} » (cơ sở #{ws})\n"
+            f"Phiên bản {r.get('version')} · sửa lúc {r.get('sua_luc')} bởi {r.get('sua_boi')}\n"
+            f"Kích thước dữ liệu: {_tien(r.get('kich_thuoc_byte'))} byte\n"
+            + "\n".join(dong)
+            + ("\n  (mục khác: " + ", ".join(f"{k} {v}" for k, v in sorted(khac.items())) + ")" if khac else ""))
+
+
+@mcp.tool()
+async def so_tim_hoa_don(
+    tu_ngay: Optional[str] = None,
+    den_ngay: Optional[str] = None,
+    khach: Optional[str] = None,
+    so_thue: Optional[str] = None,
+    ws: int = 1,
+) -> str:
+    """
+    Tìm HÓA ĐƠN BÁN trong sổ thật.
+
+    tu_ngay / den_ngay: YYYY-MM-DD.
+    khach: lọc theo tên khách, không cần dấu (vd "ha noi", "fahasa").
+    so_thue: lọc theo số hóa đơn GTGT, khớp một phần (vd "1C26TSK-43").
+    ws: cơ sở kinh doanh (1 = sổ gốc).
+
+    Số tiền trả về là TRƯỚC thuế (cộng số lượng × đơn giá từng dòng).
+    """
+    p = {"ws": ws}
+    if tu_ngay: p["tu"] = tu_ngay
+    if den_ngay: p["den"] = den_ngay
+    if khach: p["khach"] = khach
+    if so_thue: p["so_thue"] = so_thue
+    r = await _api_get("/reports/so-hoa-don", p)
+    hd = r.get("hoa_don", [])
+    if not hd:
+        return f"SỔ « {BOOK_NAME} »: không có hóa đơn nào khớp."
+    dong = [f"  {h['ma']} | {h['ngay']} | {h.get('so_thue') or '-'} | "
+            f"{(h.get('khach') or '?')[:30]} | {h['so_dong']} dòng | {_tien(h['truoc_thue'])}"
+            for h in hd]
+    return (f"SỔ « {BOOK_NAME} »: {r['tim_thay']} hóa đơn, tổng trước thuế {_tien(r['tong_truoc_thue'])} đ\n"
+            + "\n".join(dong))
+
+
+@mcp.tool()
+async def so_xem_chung_tu(ma: Optional[str] = None, so_thue: Optional[str] = None, ws: int = 1) -> str:
+    """
+    Xem CHI TIẾT TỪNG DÒNG HÀNG của một hóa đơn bán trong sổ thật.
+
+    ma: mã chứng từ trong sổ (vd "HD00511").
+    so_thue: hoặc tra theo số hóa đơn GTGT (vd "1C26TSK-431").
+    Phải có ít nhất một trong hai.
+    """
+    p = {"ws": ws}
+    if ma: p["ma"] = ma
+    if so_thue: p["so_thue"] = so_thue
+    r = await _api_get("/reports/so-chung-tu", p)
+    dong = [f"  {d.get('hang') or '?'} | SL {d['sl']} × {_tien(d['don_gia'])} = {_tien(d['thanh_tien'])}"
+            for d in r.get("dong", [])]
+    return (f"SỔ « {BOOK_NAME} » · {r['ma']} ngày {r['ngay']}\n"
+            f"Hóa đơn GTGT: {r.get('so_thue') or '-'} · thuế suất {r.get('thue_suat')}%\n"
+            f"Khách: {r.get('khach') or '?'}\n"
+            f"Ghi chú: {r.get('ghi_chu') or '-'}\n"
+            + "\n".join(dong)
+            + f"\n  TỔNG TRƯỚC THUẾ: {_tien(r['truoc_thue'])} đ")
+
+
+@mcp.tool()
+async def so_thieu_so_thue(tu: int = 1, den: int = 0, ws: int = 1) -> str:
+    """
+    Liệt kê những SỐ HÓA ĐƠN GTGT còn khuyết trong sổ — việc đầu tiên cần làm
+    mỗi đợt nhập hóa đơn từ cổng thuế, để biết phải lấy từ số nào.
+
+    tu / den: khoảng số cần soát. den=0 nghĩa là tới số cao nhất đang có.
+    Lưu ý: số khuyết chưa chắc là thiếu — có thể là hóa đơn đã hủy hoặc bị
+    thay thế, phải đối chiếu với cổng thuế mới kết luận được.
+    """
+    r = await _api_get("/reports/so-thieu-so-thue", {"ws": ws, "tu": tu, "den": den})
+    thieu = r.get("thieu", [])
+    return (f"SỔ « {BOOK_NAME} »: đã có {r['da_co']} hóa đơn thuế, số cao nhất {r.get('cao_nhat')}\n"
+            f"Khoảng soát {r.get('khoang')}: "
+            + (f"khuyết {len(thieu)} số -> " + ", ".join(str(x) for x in thieu) if thieu else "không khuyết số nào"))
+
+
+@mcp.tool()
+async def so_tra_cuu(tu_khoa: str = "", loai: str = "hang", ws: int = 1) -> str:
+    """
+    Tra DANH MỤC trong sổ thật: hàng hóa, khách hàng hoặc nhà cung cấp.
+    Tìm không dấu, khớp một phần cả tên lẫn mã.
+
+    loai: "hang" (mặc định) | "khach" | "ncc".
+    tu_khoa: để trống thì trả về danh sách đầu tiên.
+    """
+    r = await _api_get("/reports/so-tra-cuu", {"ws": ws, "loai": loai, "q": tu_khoa})
+    kq = r.get("ket_qua", [])
+    if not kq:
+        return f"SỔ « {BOOK_NAME} »: không tìm thấy « {tu_khoa} » trong danh mục {loai}."
+    if loai == "hang":
+        dong = [f"  {k.get('ma') or '-'} | {k.get('ten')} | {k.get('dvt') or ''} | "
+                f"giá {_tien(k.get('gia'))} | giá vốn {_tien(k.get('gia_von'))}" for k in kq]
+    else:
+        dong = [f"  {k.get('ma') or '-'} | {k.get('ten')} | MST {k.get('mst') or '-'}" for k in kq]
+    return f"SỔ « {BOOK_NAME} »: {r['tim_thay']} kết quả cho « {tu_khoa} »\n" + "\n".join(dong)
+
+
 app = mcp.streamable_http_app()
 if MCP_REQUIRE_BEARER:
     app = BearerAuthASGI(app, MCP_AUTH_TOKEN)
