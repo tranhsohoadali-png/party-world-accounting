@@ -316,6 +316,15 @@ PW.stockOf = function (productId, asOf) {
     return n === Infinity ? 0 : n;
   }
   let qty = Number(p.openingStock || 0);
+  // Các combo CÓ CHỨA hàng này: { id combo: [số lượng trong 1 bộ] }. Lọc sẵn một lần, KHÔNG dò
+  // PW.product() cho từng dòng hóa đơn: sổ 490 hóa đơn × 855 mã thì cách cũ mất hơn một phút mỗi lần
+  // mở Tổng quan, trang đứng hình. Cố ý không lưu đệm giữa các lần gọi, để không bao giờ ra tồn cũ.
+  const trongCombo = new Map();
+  PW.data.products.forEach(x => {
+    if (x.kind !== 'combo' || !x.components || x.id === productId || trongCombo.has(x.id)) return;
+    const sl = x.components.filter(c => c.productId === productId).map(c => Number(c.qty || 0));
+    if (sl.length && PW.product(x.id) === x) trongCombo.set(x.id, sl);
+  });
   PW.data.purchases.forEach(pu => {
     if (!ok(pu.date)) return;
     pu.items.forEach(it => { if (it.productId === productId) qty += Number(it.qty); });
@@ -325,8 +334,8 @@ PW.stockOf = function (productId, asOf) {
     si.items.forEach(it => {
       if (it.productId === productId) qty -= Number(it.qty);
       // Bán combo -> trừ kho từng thành phần
-      else { const cp = PW.product(it.productId); if (cp && cp.kind === 'combo' && cp.components)
-        cp.components.forEach(c => { if (c.productId === productId) qty -= Number(c.qty || 0) * Number(it.qty); }); }
+      else if (trongCombo.size && trongCombo.has(it.productId))
+        trongCombo.get(it.productId).forEach(n => { qty -= n * Number(it.qty); });
     });
   });
   // Trả lại hàng bán -> hàng nhập lại kho (BỎ QUA phiếu "thất lạc" noRestock: hàng không về)
@@ -334,8 +343,8 @@ PW.stockOf = function (productId, asOf) {
     if (sr.noRestock || !ok(sr.date)) return;
     sr.items.forEach(it => {
       if (it.productId === productId) qty += Number(it.qty);
-      else { const cp = PW.product(it.productId); if (cp && cp.kind === 'combo' && cp.components)
-        cp.components.forEach(c => { if (c.productId === productId) qty += Number(c.qty || 0) * Number(it.qty); }); }
+      else if (trongCombo.size && trongCombo.has(it.productId))
+        trongCombo.get(it.productId).forEach(n => { qty += n * Number(it.qty); });
     });
   });
   // Trả lại hàng mua -> xuất khỏi kho trả nhà cung cấp
