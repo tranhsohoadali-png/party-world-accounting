@@ -80,8 +80,8 @@ Dùng **1 bảng chung** `accounting_entries` với cột `entry_type` để t�
 
 Sau khi MCP server chạy ổn ở `https://ketoan.tranhdali.vn/mcp`:
 1. Vào Claude.ai → Settings → Connectors → "Add custom connector"
-2. URL: `https://ketoan.tranhdali.vn/mcp`
-3. Token: API token tạo ở bước cài đặt
+2. URL: địa chỉ có khóa do `mcp/5-deployment/cap-nhat-mcp.sh` in ra (`/mcp-<khóa>`)
+3. Không điền phần Authentication
 4. Save → bật connector → mỗi chat mới Claude sẽ thấy các tool: `add_expense`, `add_income`, `add_receivable`, `add_payable`, `add_inventory_movement`, `list_recent_entries`, etc.
 
 ## Phạm vi MVP đợt này

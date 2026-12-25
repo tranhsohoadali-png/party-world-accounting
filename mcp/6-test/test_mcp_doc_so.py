@@ -58,7 +58,7 @@ def dung_may_chu(tam: pathlib.Path):
         shutil.copy(GOC / "2-php-api/api/v1" / f, tam / "api/v1" / f)
     h = (GOC / "2-php-api/api/helpers.php").read_text(encoding="utf-8")
     csdl = (tam / "so.db").as_posix()
-    h2 = h.replace("new PDO($dsn, $user, $pass, [", f"new PDO('sqlite:{csdl}', null, null, [").replace("NOW()", "'2026-12-25'")
+    h2 = h.replace("new PDO($dsn, $user, $pass, [", f"new PDO('sqlite:{csdl}', null, null, [").replace("NOW()", "datetime()")
     assert h2 != h
     (tam / "api/helpers.php").write_text(h2, encoding="utf-8")
     (tam / "router.php").write_text(
@@ -92,10 +92,10 @@ async def kiem(cong: int) -> None:
     goc = f"http://127.0.0.1:{cong}"
     async with httpx.AsyncClient() as h:
         bat = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-        for duong in ("/mcp", "/mcp/", "/mcp/sai-khoa", "/mcp/" + KHOA[:-1]):
+        for duong in ("/mcp", "/mcp/", "/mcp-sai-khoa", "/mcp-" + KHOA[:-1], "/mcp/" + KHOA):
             r = await h.post(goc + duong, json=bat, headers={"Accept": "application/json, text/event-stream"}, follow_redirects=True)
             ktra(f"không có khóa thì không vào được: {duong[:20]}", r.status_code == 404, str(r.status_code))
-    async with streamablehttp_client(f"{goc}/mcp/{KHOA}") as (doc, ghi, _), ClientSession(doc, ghi) as s:
+    async with streamablehttp_client(f"{goc}/mcp-{KHOA}") as (doc, ghi, _), ClientSession(doc, ghi) as s:
         kd = await s.initialize()
         ktra("lời dặn nói rõ hai bộ số và bắt soát số", all(x in (kd.instructions or "") for x in ("SỔ THẬT", "SỔ PHỤ", "soat_so")))
         cc = {t.name: t for t in (await s.list_tools()).tools}
@@ -123,8 +123,8 @@ async def kiem(cong: int) -> None:
         await co("so_doanh_thu", {"theo": "khach", "tu_ngay": "2026-11-01", "den_ngay": "2026-11-30"}, "TỔNG: 1.600.000", "Tân Việt")
         await co("so_thue_gtgt", {"ky": 4, "nam": 2026}, "CHƯA CÓ SỐ ĐỂ KÊ KHAI", "cả sổ có 1", "chỉ tham khảo", khong=("[40a]",))
         await co("so_thue_gtgt", {"ky": 3, "nam": 2026}, "[40a] Thuế PHẢI NỘP: 326.400", "CHƯA CÓ hóa đơn mua vào", "2026Q2")
-        await co("so_ton_kho", {}, "3 mã hàng, 1 mã đang ÂM", "K350", "tồn -25", "tồn 487,5 quả", khong=("... còn",))
-        await co("so_ton_kho", {"chi_am": True}, "K350", khong=("TKB06", "Bóng bay"))
+        await co("so_ton_kho", {}, "3 mã hàng, 2 mã đang ÂM", "K350", "tồn -25 bức", "tồn -7 cái", "tồn 487,5 quả", khong=("... còn",))
+        await co("so_ton_kho", {"chi_am": True}, "K350", "TKB06", khong=("Bóng bay",))
         await co("so_ton_kho", {"limit": 1}, "... còn 2 mã không hiện")
         await co("so_ky_gui", {}, "Tân Việt: giao 40, trả lại 5, CÒN 35", "ADC Book: giao 12,5", khong=("ADCOM", "Fahasa"))
         await co("so_ky_gui", {"khach": "tan viet", "chi_tiet": True}, "HD002", "đã thu 864.000", "còn 648.000", "K350")
@@ -146,7 +146,7 @@ async def kiem(cong: int) -> None:
             _, v = await goi("soat_so", tra_loi=van, cau_hoi=cau_hoi)
             m = re.match(r"CHƯA KHỚP \((\d+)\): (.*)", v)
             thay = m.group(2).split("; ") if m else []
-            ktra(f"soat_so: {van[:62]}", thay == list(la), v)
+            ktra(f"soat_so: {van[:62]}", thay == list(la) and v.startswith('CHƯA KHỚP' if la else 'KHỚP'), v)
 
         await soat("1. Ngày 25/12/2026, quý 4/2026: doanh thu 5.730.000đ (5,73 triệu), HD001 mã K350 khổ 20x20, 3 khách. Tăng 155%.")
         await soat("Fahasa còn nợ 3,4 triệu; Tân Việt trả lại 216.000đ")
@@ -154,6 +154,19 @@ async def kiem(cong: int) -> None:
         await soat("Mục tiêu 77.000.000đ của anh", "77.000.000")
         await soat("Mục tiêu 77.000.000đ của anh", cau_hoi="Mục tiêu 77 triệu thì sao?")
         await soat("Tháng 12 tăng 47%", "47%")
+
+
+def kiem_ban_365() -> None:
+    """Bản 365 không có app_data: phải ẩn nhóm so_*, và không gọi sổ của chính nó là "sổ phụ"."""
+    ma = ("import asyncio, server; t = asyncio.run(server.mcp.list_tools()); "
+          "print(' '.join(x.name for x in t), '|', server.mcp.settings.streamable_http_path, '|', 'SỔ PHỤ' in server.mcp.instructions)")
+    mt = {**os.environ, "PW_API_TOKEN": TOKEN, "PW_SO_THAT": "0", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+    mt.pop("MCP_SECRET_PATH", None)
+    r = subprocess.run([sys.executable, "-c", ma], cwd=GOC / "3-mcp-server", env=mt, capture_output=True, text=True, encoding="utf-8")
+    ten, duong, phu = (r.stdout.strip() or "| |").split("|")
+    ktra("bản 365: không có công cụ so_*, vẫn có tinh và công cụ ghi",
+         " so_" not in " " + ten and "tinh" in ten.split() and "add_expense" in ten.split() and phu.strip() == "False", r.stdout + r.stderr[-500:])
+    ktra("chưa đặt khóa thì vẫn chạy ở /mcp như cũ", duong.strip() == "/mcp", duong)
 
 
 tam = pathlib.Path(tempfile.mkdtemp(prefix="mcp-doc-so-"))
@@ -165,7 +178,8 @@ finally:
     nk = (tam / "nhatky.txt").read_text(encoding="utf-8", errors="replace")
     shutil.rmtree(tam, ignore_errors=True)
 if os.environ.get("XEM_NHAT_KY"): print(nk[-4000:])
-canh_bao = [d for d in nk.splitlines() if re.search(r"PHP (Warning|Notice|Deprecated|Fatal)|Traceback", d)]
+kiem_ban_365()
+canh_bao = [d for d in nk.splitlines() if re.search(r"PHP (Warning|Notice|Deprecated|Fatal|Parse)|Traceback", d)]
 ktra("không có cảnh báo PHP hay lỗi Python ngầm", not canh_bao, "\n".join(canh_bao[:5]))
 print(f"\n{dat} đạt, {sai} sai")
 sys.exit(1 if sai else 0)

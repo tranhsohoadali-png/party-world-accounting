@@ -76,11 +76,39 @@ python3 /tmp/ketoan-mcp-pkg/4-data-migration/import.py
 ### Bước 4 — Đăng ký MCP với Claude.ai
 
 1. Vào https://claude.ai → Settings → Connectors → **Add custom connector**
-2. URL: `https://ketoan.tranhdali.vn/mcp`
-3. Authentication: Bearer token, dán token từ `/root/.ketoan-mcp-token`
+2. URL: địa chỉ có khóa do `cap-nhat-mcp.sh` in ra (dạng `https://ketoan.tranhdali.vn/mcp-<khóa>`)
+3. Không điền gì ở phần Authentication. Địa chỉ đó là chìa khóa: không gửi cho ai, không đưa vào repo
 4. Save → bật connector
 
-Từ giờ trong mọi chat mới, Claude sẽ thấy 14 tool sau:
+### Cập nhật về sau (chạy trên VPS)
+
+```bash
+cd /var/www/ketoan && git pull
+sudo bash mcp/5-deployment/cap-nhat-mcp.sh        # thêm 365 cho sổ bóng bay; thêm doi-khoa nếu lỡ lộ khóa
+```
+
+Script tự sao lưu, tự kiểm, không đạt thì tự trả lại bản cũ.
+
+### Đọc SỔ THẬT (12/2026, chỉ đọc)
+
+| Tool | Chức năng |
+|---|---|
+| `so_tong_quan`, `so_tim_hoa_don`, `so_xem_chung_tu`, `so_thieu_so_thue`, `so_tra_cuu` | Tra cứu sổ, hóa đơn, danh mục |
+| `so_cong_no` | Phải thu / phải trả, gồm thuế |
+| `so_doanh_thu` | Doanh thu thuần trước thuế theo tháng, quý, khách, nhóm hàng |
+| `so_thue_gtgt` | Chỉ tiêu tờ khai 01/GTGT theo quý hoặc tháng |
+| `so_ton_kho` | Tồn kho, mã đang âm |
+| `so_ky_gui` | Đối soát ký gửi (mặc định ADC, Tân Việt) |
+| `tinh`, `soat_so` | Máy tính và soát số trước khi trả lời |
+
+Quy tắc tính chép từ `assets/db.js` sang `so_tinh.php`. **Sửa một trong hai bên thì phải chạy:**
+
+```bash
+node mcp/6-test/test_so_tinh.js          # so từng con số giữa db.js và bản PHP
+python mcp/6-test/test_mcp_doc_so.py     # chạy thật client MCP -> server.py -> PHP trên sổ giả
+```
+
+### Sổ phụ (ghi qua chat, KHÔNG phải sổ thật)
 
 | Tool | Chức năng |
 |---|---|

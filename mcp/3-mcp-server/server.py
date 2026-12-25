@@ -8,7 +8,7 @@ Nginx proxy: https://ketoan.tranhdali.vn/mcp → 127.0.0.1:8765
 
 Đăng ký với Claude.ai:
   Settings → Connectors → Add custom connector
-  URL: https://ketoan.tranhdali.vn/mcp
+  URL: https://ketoan.tranhdali.vn/mcp-<khóa>   (khóa do cap-nhat-mcp.sh in ra, xem MCP_SECRET_PATH)
 """
 from __future__ import annotations
 
@@ -54,11 +54,12 @@ if not PARTY_WORLD_TOKEN:
 SO_THAT = os.getenv("PW_SO_THAT", "1").strip() != "0"
 
 # ============ KHÓA CỬA ============
-# claude.ai không gửi được Bearer tĩnh, còn nginx chỉ lọc theo IP của Anthropic: MỌI tài khoản
-# Claude trên đời đều đi ra từ dải IP đó, nên ai biết địa chỉ /mcp cũng thêm được connector này.
-# Đặt MCP_SECRET_PATH (chuỗi ngẫu nhiên) thì cửa dời về /mcp/<chuỗi đó>, còn /mcp trả 404.
-# Chuỗi này LÀ chìa khóa: chỉ nằm trong override.conf trên VPS, không đưa vào repo.
-MCP_SECRET_PATH = os.getenv("MCP_SECRET_PATH", "").strip().strip("/")
+# claude.ai không gửi được Bearer tĩnh, nên chìa khóa nằm ngay trong địa chỉ của connector.
+# Đặt MCP_SECRET_PATH (chuỗi ngẫu nhiên) thì cửa dời về /mcp-<chuỗi đó>, còn /mcp trả 404.
+# Dùng dấu gạch ngang, KHÔNG dùng /mcp/<chuỗi>: nginx đang chặn ^/mcp/ vì thư mục mã nguồn mcp/
+# nằm trong webroot (deploy/nginx-ketoan.conf).
+# Chuỗi này LÀ chìa khóa: chỉ nằm trong cấu hình systemd trên VPS, không đưa vào repo.
+MCP_SECRET_PATH = os.getenv("MCP_SECRET_PATH", "").strip()
 if MCP_SECRET_PATH and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", MCP_SECRET_PATH):
     raise RuntimeError("MCP_SECRET_PATH phải dài 32-128 ký tự, chỉ gồm chữ, số, '-' và '_'.")
 
@@ -81,7 +82,7 @@ QUY TẮC KHI TRẢ LỜI SỐ LIỆU
 
 mcp = FastMCP(
     name=BOOK_SLUG,
-    streamable_http_path=f"/mcp/{MCP_SECRET_PATH}" if MCP_SECRET_PATH else "/mcp",
+    streamable_http_path=f"/mcp-{MCP_SECRET_PATH}" if MCP_SECRET_PATH else "/mcp",
     instructions=(
         f"⚠️ ĐÂY LÀ SỔ KẾ TOÁN: « {BOOK_NAME} ». CHỈ ghi những khoản thuộc đúng sổ này.\n"
         f"Có thể còn sổ khác (cơ sở kinh doanh khác) dùng bộ công cụ TÊN GIỐNG HỆT nhưng "
