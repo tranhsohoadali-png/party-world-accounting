@@ -6,6 +6,7 @@
  * GET /api/v1/reports/by-category?type=expense → phân tích danh mục
  */
 require_once __DIR__ . '/../helpers.php';
+require_once __DIR__ . '/so_tinh.php';   // quy tắc tính công nợ, doanh thu, thuế, tồn kho
 set_cors();
 
 $method = $_SERVER['REQUEST_METHOD'];
@@ -26,8 +27,14 @@ try {
             case 'so-chung-tu':     so_chung_tu(); break;
             case 'so-thieu-so-thue': so_thieu_so_thue(); break;
             case 'so-tra-cuu':      so_tra_cuu(); break;
+            case 'so-cong-no':      so_cong_no(); break;
+            case 'so-doanh-thu':    so_doanh_thu(); break;
+            case 'so-thue':         so_thue(); break;
+            case 'so-ton-kho':      so_ton_kho(); break;
+            case 'so-ky-gui':       so_ky_gui(); break;
             default: json_error('Report not found. Use: summary | by-month | by-category | cash-position'
-                . ' | so-tong-quan | so-hoa-don | so-chung-tu | so-thieu-so-thue | so-tra-cuu', 404);
+                . ' | so-tong-quan | so-hoa-don | so-chung-tu | so-thieu-so-thue | so-tra-cuu'
+                . ' | so-cong-no | so-doanh-thu | so-thue | so-ton-kho | so-ky-gui', 404);
         }
     } elseif ($method === 'POST') {
         // Ghi thiết lập (số dư đầu kỳ) — cần quyền ghi
@@ -188,10 +195,10 @@ function report_by_category(): void {
    CHỈ ĐỌC. Phần ghi đợi tầng `records` (GĐ 0) xong mới mở, vì ghi theo kiểu
    cả khối JSON sẽ tranh chấp với trình duyệt đang mở và gây lỗi 409 mất dữ liệu.
 
-   CỐ Ý KHÔNG tính hộ công nợ, doanh thu hay thuế ở đây: những con số đó có quy
-   tắc riêng (trước/sau VAT, hàng trả lại, ký gửi) và đang nằm trong assets/db.js.
-   Tính lại ở chỗ thứ hai là cách chắc chắn nhất để hai nơi ra hai số khác nhau.
-   Ở đây chỉ trả dữ liệu thô + phép cộng hiển nhiên (số lượng × đơn giá).
+   Công nợ, doanh thu, thuế, tồn kho, ký gửi có quy tắc riêng (trước/sau VAT,
+   hàng trả lại, giảm giá, combo). Bản gốc nằm ở assets/db.js, bản PHP nằm ở
+   so_tinh.php, và mcp/6-test/test_so_tinh.js giữ cho hai bên ra cùng một số.
+   ĐỪNG tính tay những con số đó trong file này; gọi SoTinh.
    ============================================================ */
 
 /* Workspace đang hỏi (1 = sổ gốc). Giới hạn cho an toàn. */
@@ -212,32 +219,6 @@ function so_doc_blob(int $ws): array {
             'updated_at' => $row['updated_at'], 'updated_by' => $row['updated_by']];
 }
 
-/* Bỏ dấu tiếng Việt để tìm kiếm.
-   Hai điều dễ sai: (1) chữ "đ" KHÔNG tách được bằng Unicode NFD, phải thay tay;
-   (2) extension intl có thể không có trên máy chủ — thiếu nó mà gọi thẳng
-   \Normalizer là chết cả endpoint, nên có bảng thay thế dự phòng. */
-function so_kd(?string $s): string {
-    $s = mb_strtolower((string)$s, 'UTF-8');
-    $s = str_replace(['đ', 'Đ'], 'd', $s);
-    if (class_exists('Normalizer')) {
-        $s = preg_replace('/\p{Mn}/u', '', \Normalizer::normalize($s, \Normalizer::FORM_D));
-    } else {
-        static $map = null;
-        if ($map === null) {
-            $map = [];
-            $bo = [
-                'a' => 'àáạảãâầấậẩẫăằắặẳẵ', 'e' => 'èéẹẻẽêềếệểễ', 'i' => 'ìíịỉĩ',
-                'o' => 'òóọỏõôồốộổỗơờớợởỡ', 'u' => 'ùúụủũưừứựửữ', 'y' => 'ỳýỵỷỹ',
-            ];
-            foreach ($bo as $thay => $dau) {
-                foreach (preg_split('//u', $dau, -1, PREG_SPLIT_NO_EMPTY) as $c) $map[$c] = $thay;
-            }
-        }
-        $s = strtr($s, $map);
-    }
-    return trim(preg_replace('/\s+/', ' ', $s));
-}
-
 /* Tra tên theo id trong một danh mục. */
 function so_ten(array $d, string $coll, $id): ?string {
     if (!$id || empty($d[$coll])) return null;
@@ -245,10 +226,11 @@ function so_ten(array $d, string $coll, $id): ?string {
     return null;
 }
 
-/* Tổng trước thuế của một chứng từ = cộng số lượng × đơn giá từng dòng. */
+/* Tổng trước thuế của một hóa đơn bán, ĐÃ trừ giảm giá trên hóa đơn — đúng số
+   màn hình đang hiện (PW.invoiceTotal). */
 function so_tong_dong(array $o): int {
-    $t = 0;
-    foreach (($o['items'] ?? []) as $i) $t += (float)($i['qty'] ?? 0) * (float)($i['price'] ?? 0);
+    $t = -so_so($o['discount'] ?? 0);
+    foreach (($o['items'] ?? []) as $i) $t += so_so($i['qty'] ?? 0) * so_so($i['price'] ?? 0);
     return (int)round($t);
 }
 
@@ -320,6 +302,7 @@ function so_chung_tu(): void {
         json_response(['ok' => true, 'ws' => $ws, 'ma' => $o['code'] ?? null, 'ngay' => $o['date'] ?? null,
             'so_thue' => $o['taxNo'] ?? null, 'khach' => so_ten($d, 'customers', $o['customerId'] ?? null),
             'thue_suat' => $o['vatRate'] ?? null, 'ghi_chu' => $o['note'] ?? null,
+            'giam_gia' => so_gon(so_so($o['discount'] ?? 0)),
             'truoc_thue' => so_tong_dong($o), 'dong' => $dong]);
     }
     json_error('Không tìm thấy chứng từ', 404);
@@ -365,4 +348,102 @@ function so_tra_cuu(): void {
         if (count($out) >= $limit) break;
     }
     json_response(['ok' => true, 'ws' => $ws, 'loai' => $loai, 'tim_thay' => count($out), 'ket_qua' => $out]);
+}
+
+/* ---------- Các báo cáo tính theo quy tắc của app (xem so_tinh.php) ---------- */
+
+function so_ngay(string $ten): ?string {
+    return !empty($_GET[$ten]) ? validate_date((string)$_GET[$ten]) : null;
+}
+function so_limit(int $macDinh, int $tran): int {
+    return max(1, min($tran, (int)($_GET['limit'] ?? $macDinh)));
+}
+
+/* Công nợ phải thu (loai=thu) hoặc phải trả (loai=tra), GỒM thuế. */
+function so_cong_no(): void {
+    $ws = so_ws();
+    $d = so_doc_blob($ws)['data'];
+    $loai = ($_GET['loai'] ?? 'thu') === 'tra' ? 'tra' : 'thu';
+    $t = new SoTinh($d);
+    $r = $loai === 'tra' ? $t->congNoNcc() : $t->congNoKhach();
+    $q = so_kd($_GET['ten'] ?? '');
+    $ds = array_values(array_filter($r['dong'], function ($x) use ($q) {
+        if ($q !== '') return strpos(so_kd($x['ten']), $q) !== false;
+        return $x['con_no'] != 0 || $x['so_hd'] > 0;   // bỏ đối tác chưa phát sinh gì
+    }));
+    $limit = so_limit(50, 300);
+    json_response(['ok' => true, 'ws' => $ws, 'loai' => $loai, 'tong' => $r['tong'],
+        'so_phieu_tien' => count($d[$loai === 'tra' ? 'payments' : 'receipts'] ?? []),
+        'chung_tu_khong_ro_doi_tac' => $r['chung_tu_khong_ro_doi_tac'],
+        'tim_thay' => count($ds), 'dong' => array_slice($ds, 0, $limit)]);
+}
+
+/* Doanh thu thuần TRƯỚC thuế, chia theo tháng / quý / khách / nhóm hàng. */
+function so_doanh_thu(): void {
+    $ws = so_ws();
+    $theo = $_GET['theo'] ?? 'thang';
+    if (!in_array($theo, ['thang', 'quy', 'khach', 'nhom'], true)) json_error('theo= phải là thang | quy | khach | nhom', 400);
+    $tu = so_ngay('tu'); $den = so_ngay('den');
+    $r = (new SoTinh(so_doc_blob($ws)['data']))->doanhThu($tu, $den, $theo);
+    $limit = so_limit(60, 300);
+    json_response(['ok' => true, 'ws' => $ws, 'theo' => $theo, 'tu' => $tu, 'den' => $den,
+        'so_hoa_don' => $r['so_hoa_don'], 'tong' => $r['tong'],
+        'so_dong' => count($r['dong']), 'dong' => array_slice($r['dong'], 0, $limit)]);
+}
+
+/* Chỉ tiêu tờ khai 01/GTGT của một kỳ. */
+function so_thue(): void {
+    $ws = so_ws();
+    $kieu = ($_GET['kieu'] ?? 'quy') === 'thang' ? 'thang' : 'quy';
+    $ky = (int)($_GET['ky'] ?? 0); $nam = (int)($_GET['nam'] ?? 0);
+    if ($ky < 1 || $ky > ($kieu === 'thang' ? 12 : 4)) json_error('ky= không hợp lệ', 400);
+    if ($nam < 2000 || $nam > 2100) json_error('nam= không hợp lệ', 400);
+    json_response(['ok' => true, 'ws' => $ws] + (new SoTinh(so_doc_blob($ws)['data']))->toKhai($kieu, $ky, $nam));
+}
+
+/* Tồn kho theo sổ. am=1: chỉ mã đang âm. */
+function so_ton_kho(): void {
+    $ws = so_ws();
+    $d = so_doc_blob($ws)['data'];
+    $den = so_ngay('den');
+    $q = so_kd($_GET['q'] ?? '');
+    $chiAm = !empty($_GET['am']);
+    $ton = (new SoTinh($d))->tonKho($den);
+    $ds = []; $soAm = 0; $soMa = 0; $giaTri = 0.0; $thieuGia = 0;
+    foreach (($d['products'] ?? []) as $p) {
+        if (($p['kind'] ?? '') === 'dichvu') continue;
+        $n = $ton[$p['id'] ?? ''] ?? 0.0;
+        $soMa++;
+        if ($n < 0) $soAm++;
+        if (($p['kind'] ?? '') !== 'combo' && $n > 0) {
+            if (so_so($p['cost'] ?? 0) > 0) $giaTri += $n * so_so($p['cost']); else $thieuGia++;
+        }
+        if ($chiAm && $n >= 0) continue;
+        if ($q !== '' && strpos(so_kd($p['name'] ?? ''), $q) === false && strpos(so_kd($p['code'] ?? ''), $q) === false) continue;
+        $ds[] = ['ma' => $p['code'] ?? null, 'ten' => $p['name'] ?? null, 'dvt' => $p['unit'] ?? null, 'ton' => so_gon($n)];
+    }
+    usort($ds, fn($a, $b) => $chiAm ? $a['ton'] <=> $b['ton'] : strnatcasecmp((string)$a['ma'], (string)$b['ma']));
+    json_response(['ok' => true, 'ws' => $ws, 'den' => $den, 'so_ma' => $soMa, 'so_ma_am' => $soAm,
+        'gia_tri_ton' => so_gon($giaTri), 'ma_con_hang_thieu_gia_von' => $thieuGia,
+        'so_phieu_nhap' => count($d['purchases'] ?? []), 'so_lenh_san_xuat' => count($d['productionOrders'] ?? []),
+        'tim_thay' => count($ds), 'dong' => array_slice($ds, 0, so_limit(50, 300))]);
+}
+
+/* Đối soát ký gửi. khach= nhiều tên cách nhau dấu phẩy, không cần dấu. */
+function so_ky_gui(): void {
+    $ws = so_ws();
+    $ten = array_values(array_filter(array_map('so_kd', explode(',', (string)($_GET['khach'] ?? '')))));
+    if (!$ten) $ten = ['adc', 'tan viet'];   // hai nhà sách đang ký gửi
+    $r = (new SoTinh(so_doc_blob($ws)['data']))->kyGui(function (string $n) use ($ten) {
+        $k = ' ' . preg_replace('/[^a-z0-9]+/', ' ', so_kd($n)) . ' ';   // khớp trọn từ: "adc" không dính tên khác
+        foreach ($ten as $t) if (strpos($k, ' ' . $t . ' ') !== false) return true;
+        return false;
+    });
+    $limit = so_limit(40, 300);
+    foreach ($r as &$x) {
+        $x['so_lo'] = count($x['lo']); $x['so_ma_hang'] = count($x['hang']);
+        $x['lo'] = array_slice($x['lo'], -$limit); $x['hang'] = array_slice($x['hang'], 0, $limit);
+    }
+    unset($x);
+    json_response(['ok' => true, 'ws' => $ws, 'tim' => $ten, 'khach' => $r]);
 }
